@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition, useEffect, useRef } from "react";
+import { useState, useTransition, useEffect, useLayoutEffect, useRef } from "react";
 import { Card } from "@/components/card";
 import { useToast } from "@/components/ui/toast";
 import {
@@ -10,6 +10,7 @@ import {
   sendCoachReply,
   updateCoachMessage,
   deleteCoachMessage,
+  getOlderCoachMessages,
 } from "@/lib/actions/coach-chat";
 import { COACH_MESSAGE_DELETED } from "@/lib/coach/message-constants";
 import { ChatImage, uploadChatImage } from "@/components/chat/chat-image";
@@ -22,6 +23,8 @@ import { supabase } from "@/lib/supabase";
 
 interface Props {
   sessionId: string;
+  userId: string;
+  initialHasOlder: boolean;
   sessions: CoachSessionSummary[];
   initialMessages: CoachMessage[];
   activeSession: CoachSessionSummary | null;
@@ -29,6 +32,8 @@ interface Props {
 
 export function CoachReplyClient({
   sessionId,
+  userId,
+  initialHasOlder,
   sessions,
   initialMessages,
   activeSession: initActive,
@@ -46,6 +51,10 @@ export function CoachReplyClient({
   const [pending, startTransition] = useTransition();
   const toast = useToast();
   const scrollRef = useRef<HTMLDivElement>(null);
+  // 500개 한도 밖의 이전 메시지 — 전송 후 서버 재조회로 messages가 갈려도 유지되게 따로 보관
+  const [older, setOlder] = useState<CoachMessage[]>([]);
+  const [hasOlder, setHasOlder] = useState(initialHasOlder);
+  const heightBeforePrepend = useRef<number | null>(null);
 
   // J5 / F154 — 어드민 측: user의 typing 감지 + 자기 입력 시 broadcast
   const { othersTyping, notifyTyping } = useTypingIndicator(
@@ -56,6 +65,14 @@ export function CoachReplyClient({
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages.length, othersTyping]);
+
+  // 이전 메시지를 위에 붙인 뒤에도 보던 위치 유지
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || heightBeforePrepend.current === null) return;
+    el.scrollTop += el.scrollHeight - heightBeforePrepend.current;
+    heightBeforePrepend.current = null;
+  }, [older.length]);
 
   // K7·F154 — 어드민이 진입·새 사용자 메시지 도착 시 user 메시지 일괄 읽음 처리
   useEffect(() => {
@@ -73,7 +90,22 @@ export function CoachReplyClient({
   const canEnd = activeSession?.id === sessionId;
   const targetSessionId = activeSession?.id ?? sessionId;
 
-  const rendered = renderWithSeparators(sessions, messages);
+  const rendered = renderWithSeparators(sessions, [...older, ...messages]);
+
+  function handleLoadOlder() {
+    const oldest = older[0] ?? messages[0];
+    if (!oldest) return;
+    startTransition(async () => {
+      const r = await getOlderCoachMessages(userId, oldest.created_at);
+      if (!r.ok) {
+        toast.show(r.error, "error");
+        return;
+      }
+      heightBeforePrepend.current = scrollRef.current?.scrollHeight ?? null;
+      setOlder((prev) => [...r.messages, ...prev]);
+      setHasOlder(r.hasOlder);
+    });
+  }
 
   function handleSend() {
     if (!input.trim() || !activeSession) return;
@@ -141,6 +173,7 @@ export function CoachReplyClient({
         return;
       }
       setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, content } : m)));
+      setOlder((prev) => prev.map((m) => (m.id === id ? { ...m, content } : m)));
       setEditingId(null);
       toast.show("메시지를 수정했어요", "success");
     });
@@ -155,6 +188,9 @@ export function CoachReplyClient({
         return;
       }
       setMessages((prev) =>
+        prev.map((p) => (p.id === m.id ? { ...p, content: COACH_MESSAGE_DELETED } : p)),
+      );
+      setOlder((prev) =>
         prev.map((p) => (p.id === m.id ? { ...p, content: COACH_MESSAGE_DELETED } : p)),
       );
       toast.show("메시지를 삭제했어요", "success");
@@ -209,6 +245,18 @@ export function CoachReplyClient({
         ref={scrollRef}
         className="h-[480px] overflow-y-auto px-4 py-4 space-y-3"
       >
+        {hasOlder && (
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={handleLoadOlder}
+              disabled={pending}
+              className="px-3 py-1.5 rounded-[10px] border border-gs-line-soft text-xs font-bold text-gs-text hover:bg-gs-surface-muted disabled:opacity-50"
+            >
+              {pending ? "불러오는 중..." : "이전 대화 더 보기"}
+            </button>
+          </div>
+        )}
         {rendered.length === 0 ? (
           <div className="text-center text-gs-muted text-sm py-12">
             아직 메시지가 없어요.

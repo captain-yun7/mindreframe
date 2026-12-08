@@ -106,7 +106,7 @@ export default async function CoachAdminSessionPage({
 
   const thread = threadRes.ok
     ? threadRes.thread
-    : { sessions: [], messages: [], activeSession: null };
+    : { sessions: [], messages: [], activeSession: null, hasOlder: false };
 
   const plan = normalizePlan(su?.plan);
   const limit = getCoachWeeklyLimit(plan);
@@ -128,6 +128,8 @@ export default async function CoachAdminSessionPage({
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4 mt-2">
         <CoachReplyClient
           sessionId={id}
+          userId={userId}
+          initialHasOlder={thread.hasOlder}
           sessions={thread.sessions}
           initialMessages={thread.messages}
           activeSession={thread.activeSession}

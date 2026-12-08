@@ -524,20 +524,21 @@ const MESSAGE_FETCH_LIMIT = 500;
 async function fetchMessages(
   client: Awaited<ReturnType<typeof createSupabaseServerClient>>,
   sessionIds: string[],
+  before?: string,
 ): Promise<CoachMessage[]> {
-  const res = await client
+  let q = client
     .from("coach_chat_messages")
     .select("id, sender_role, content, image_key, created_at, session_id")
-    .in("session_id", sessionIds)
-    .order("created_at", { ascending: false })
-    .limit(MESSAGE_FETCH_LIMIT);
+    .in("session_id", sessionIds);
+  if (before) q = q.lt("created_at", before);
+  const res = await q.order("created_at", { ascending: false }).limit(MESSAGE_FETCH_LIMIT);
   if (res.error && (res.error.code === "42703" || /image_key/.test(res.error.message))) {
-    const r2 = await client
+    let q2 = client
       .from("coach_chat_messages")
       .select("id, sender_role, content, created_at, session_id")
-      .in("session_id", sessionIds)
-      .order("created_at", { ascending: false })
-      .limit(MESSAGE_FETCH_LIMIT);
+      .in("session_id", sessionIds);
+    if (before) q2 = q2.lt("created_at", before);
+    const r2 = await q2.order("created_at", { ascending: false }).limit(MESSAGE_FETCH_LIMIT);
     return ((r2.data ?? []) as CoachMessage[]).reverse();
   }
   return ((res.data ?? []) as CoachMessage[]).reverse();
@@ -548,7 +549,30 @@ export type CoachThread = {
   sessions: CoachSessionSummary[];
   messages: CoachMessage[];
   activeSession: CoachSessionSummary | null;
+  /** 한도(500개)에 걸려 더 오래된 메시지가 남아 있을 수 있음 */
+  hasOlder: boolean;
 };
+
+/** 이미 불러온 가장 오래된 메시지보다 앞선 메시지 (어드민 '이전 대화 더 보기'). */
+export async function getOlderCoachMessages(
+  userId: string,
+  before: string,
+): Promise<{ ok: true; messages: CoachMessage[]; hasOlder: boolean } | { ok: false; error: string }> {
+  const c = await requireCoachOrAdmin();
+  if (!c.ok) return { ok: false, error: c.error };
+
+  const { data, error } = await c.supabase
+    .from("coach_chat_sessions")
+    .select("id")
+    .eq("user_id", userId);
+  if (error) return { ok: false, error: "이전 대화를 불러오지 못했어요" };
+
+  const sessionIds = (data ?? []).map((s) => s.id as string);
+  if (sessionIds.length === 0) return { ok: true, messages: [], hasOlder: false };
+
+  const messages = await fetchMessages(c.supabase, sessionIds, before);
+  return { ok: true, messages, hasOlder: messages.length === MESSAGE_FETCH_LIMIT };
+}
 
 export async function getCoachThreadForUser(
   userId: string,
@@ -593,7 +617,10 @@ export async function getCoachThreadForUser(
   }
 
   const activeSession = sessions.find((s) => s.status === "active") ?? null;
-  return { ok: true, thread: { sessions, messages, activeSession } };
+  return {
+    ok: true,
+    thread: { sessions, messages, activeSession, hasOlder: messages.length === MESSAGE_FETCH_LIMIT },
+  };
 }
 
 /** 본인 사용자 단일 스레드 — /coach 페이지 용. */
